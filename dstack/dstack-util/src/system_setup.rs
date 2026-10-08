@@ -3002,24 +3002,9 @@ impl<'a> Stage0<'a> {
     async fn luks_setup(&self, keys: &AppKeys, name: &str, discard: bool) -> Result<()> {
         let disk_crypt_key = hex::encode(&keys.disk_crypt_key);
         let root_hd = &self.args.device;
-        let sector_offset = PAYLOAD_OFFSET / 512;
         info!("Formatting encrypted disk");
-        let sector_offset = sector_offset.to_string();
         let mut child = Command::new("cryptsetup")
-            .args([
-                "luksFormat",
-                "--type",
-                "luks2",
-                "--offset",
-                &sector_offset,
-                "--cipher",
-                "aes-xts-plain64",
-                "--pbkdf",
-                "pbkdf2",
-                "--label",
-                LUKS_INITIALIZING_LABEL,
-                "-d-",
-            ])
+            .args(luks_format_args())
             .arg(root_hd)
             .arg(name)
             .stdin(Stdio::piped())
@@ -3598,6 +3583,57 @@ where
     update().await.context(
         "the host did not confirm that the env update window is closed; refusing to start applications",
     )
+}
+
+/// PBKDF2 iterations for a newly formatted data disk's keyslot (and, since
+/// forcing skips cryptsetup's benchmark, its volume-key digest too).
+///
+/// The passphrase is the KMS-derived disk key, not something a person chose,
+/// so key stretching adds no brute-force margin; at cryptsetup's default
+/// iteration time it cost about 2 s per open plus a benchmark and 2 s more
+/// per format (eggomi#826, the snp-sim launch timings). 1000 is the smallest
+/// count cryptsetup accepts for PBKDF2. Disks formatted earlier keep the
+/// count in their header and open with it, since luksOpen reads the keyslot's
+/// own parameters; `validate_luks2_headers` checks the KDF and hash, never
+/// the count.
+pub(super) const LUKS_PBKDF2_ITERATIONS: u32 = 1000;
+// cryptsetup's floor for PBKDF2; a lower count is refused at format time.
+const _: () = assert!(LUKS_PBKDF2_ITERATIONS >= 1000);
+
+/// The `cryptsetup` arguments that format the data disk, before the device
+/// and mapping name.
+fn luks_format_args() -> Vec<String> {
+    [
+        "luksFormat",
+        "--type",
+        "luks2",
+        "--offset",
+        &(PAYLOAD_OFFSET / 512).to_string(),
+        "--cipher",
+        "aes-xts-plain64",
+        "--pbkdf",
+        "pbkdf2",
+        "--pbkdf-force-iterations",
+        &LUKS_PBKDF2_ITERATIONS.to_string(),
+        "--label",
+        LUKS_INITIALIZING_LABEL,
+        "-d-",
+    ]
+    .map(String::from)
+    .to_vec()
+}
+
+#[test]
+fn test_luks_format_forces_minimal_pbkdf2_iterations() {
+    let args = luks_format_args();
+    let after = |flag: &str| {
+        let at = args.iter().position(|a| a == flag).expect(flag);
+        args[at + 1].as_str()
+    };
+    assert_eq!(after("--pbkdf"), "pbkdf2");
+    assert_eq!(after("--pbkdf-force-iterations"), "1000");
+    assert_eq!(after("--offset"), "32768");
+    assert_eq!(after("--label"), LUKS_INITIALIZING_LABEL);
 }
 
 async fn decrypt_historical_env<I, F, Fut>(

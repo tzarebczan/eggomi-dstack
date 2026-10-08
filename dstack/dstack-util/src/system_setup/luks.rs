@@ -281,11 +281,14 @@ fn add_luks_key(
     }
     safe_write_with_mode(&old_file, old_key, 0o600)?;
     let slot = slot.to_string();
+    let iterations = super::LUKS_PBKDF2_ITERATIONS.to_string();
     let args = [
         "luksAddKey",
         "--batch-mode",
         "--pbkdf",
         "pbkdf2",
+        "--pbkdf-force-iterations",
+        &iterations,
         "--new-key-slot",
         &slot,
     ];
