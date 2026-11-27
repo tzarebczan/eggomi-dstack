@@ -2264,6 +2264,22 @@ pub(crate) fn make_sys_config(
     if let Some(ticket) = &manifest.launch_ticket {
         sys_config["launch_ticket"] = ticket.as_str().into();
     }
+    // A simulated SEV-SNP guest verifies a KMS's report against the simulator's root, and 0.6.6 also fetches the
+    // product's CRL from the guest's AMD KDS URL. Left unset that is kdsintf.amd.com, whose CRL the mock ARK did not
+    // issue ("CRL is not issued by the ARK"). Point it at the mock collateral service that serves the same paths
+    // (`<base>/vcek/v1/<product>/{cert_chain,crl}`); the URL only says where collateral is fetched from, the pinned
+    // root still has to sign it.
+    if manifest.simulated_tee == Some(dstack_types::TeeVariant::DstackAmdSevSnp) {
+        if let Some(base) = cfg
+            .cvm
+            .tee_simulator
+            .as_ref()
+            .and_then(|simulator| simulator.collateral_base_url.as_deref())
+        {
+            sys_config["collateral_urls"]["amd_kds"] =
+                format!("{}/vcek/v1", base.trim_end_matches('/')).into();
+        }
+    }
     // No attestation trust anchor is ever written here. Simulated deployments
     // receive only the development seed through `.tee-simulator.json`; the
     // in-guest simulator derives the matching roots itself and publishes them
@@ -4625,6 +4641,26 @@ mod tests {
         }
         assert_eq!(sys_config["pccs_url"], config.cvm.pccs_url);
         assert_eq!(sys_config["collateral_urls"]["pccs"], config.cvm.pccs_url);
+        assert!(sys_config["collateral_urls"].get("amd_kds").is_none());
+        // A simulated SEV-SNP guest fetches its CRL from the mock collateral service, not from AMD.
+        let mut simulated = manifest.clone();
+        simulated.simulated_tee = Some(dstack_types::TeeVariant::DstackAmdSevSnp);
+        let mut simulated_config = config.clone();
+        simulated_config.cvm.tee_simulator = Some(dstack_types::TeeSimulatorConfig {
+            collateral_base_url: Some("http://10.0.2.2:18100/".into()),
+            ..Default::default()
+        });
+        let simulated_sys: serde_json::Value = serde_json::from_str(&make_sys_config(
+            &simulated_config,
+            &simulated,
+            &compose_hash,
+            Some(mr_config.clone()),
+            None,
+        )?)?;
+        assert_eq!(
+            simulated_sys["collateral_urls"]["amd_kds"],
+            "http://10.0.2.2:18100/vcek/v1"
+        );
         let vm_config: serde_json::Value = serde_json::from_str(
             sys_config["vm_config"]
                 .as_str()
