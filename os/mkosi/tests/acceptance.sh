@@ -73,9 +73,14 @@ fi
 for key in ACPI ACPI_TABLE_UPGRADE INTEL_TDX_GUEST TDX_GUEST_DRIVER \
  AMD_MEM_ENCRYPT SEV_GUEST TCG_TPM VIRTIO_PCI VIRTIO_NET BLK_DEV_NVME \
  DM_CRYPT DM_VERITY OVERLAY_FS CGROUPS USER_NS SECCOMP BPF_SYSCALL \
- NF_TABLES VSOCKETS HARDENED_USERCOPY SECURITY_LANDLOCK SECURITY_YAMA; do
+ NF_TABLES VSOCKETS HARDENED_USERCOPY SECURITY_LANDLOCK SECURITY_YAMA PSI; do
   grep -Eq "^CONFIG_${key}=(y|m)$" "$D/components/kernel/kernel.config" || { echo "missing CONFIG_$key"; exit 1; }
 done
+# PSI must be on by default, not just built in.
+if grep -Eq '^CONFIG_PSI_DEFAULT_DISABLED=y$' "$D/components/kernel/kernel.config"; then
+  echo "CONFIG_PSI_DEFAULT_DISABLED must stay off" >&2
+  exit 1
+fi
 # The hardening baseline is owned by the production audit script; read the
 # requirements from it so the two cannot drift. x86_64_defconfig enables
 # several of these, so the fragment must pin every one of them explicitly.
