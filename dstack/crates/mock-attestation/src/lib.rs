@@ -129,6 +129,10 @@ pub fn generate_assets_from_seed(
     };
     manifest.write_to(output)?;
     fs_err::write(
+        output.join("sev-snp-tcb-requirements.json"),
+        sev_snp::tcb_requirements_json(),
+    )?;
+    fs_err::write(
         output.join("tee-simulator.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
             "platform": "dstack-tdx", "mock_attestation_seed": hex::encode(seed), "collateral_base_url": base_url
@@ -155,6 +159,18 @@ mod tests {
         ] {
             assert!(dir.path().join(path).exists());
         }
+        let tcb = fs_err::read_to_string(dir.path().join("sev-snp-tcb-requirements.json")).unwrap();
+        assert_eq!(tcb, sev_snp::tcb_requirements_json());
+    }
+
+    /// The checked-in lab list (test-suites/eggomi) is the one the mock
+    /// generates, so a change to the mock's CPU or TCB cannot leave it stale.
+    #[test]
+    fn checked_in_tcb_requirements_match_the_mock() {
+        assert_eq!(
+            include_str!("../../../../test-suites/eggomi/sev-snp-tcb-requirements.json"),
+            sev_snp::tcb_requirements_json()
+        );
     }
 
     #[test]

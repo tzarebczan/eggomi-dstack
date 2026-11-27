@@ -11,10 +11,50 @@ use rcgen::{
     SerialNumber,
 };
 use sev::firmware::guest::AttestationReport;
+use sev::firmware::host::TcbVersion;
 use sha2::{Digest, Sha384};
 use time::{Duration, OffsetDateTime};
 
 const CHIP_ID: [u8; 64] = [0x33; 64];
+
+/// The CPU the mock reports: AMD EPYC 7003 (Milan, B1), CPUID Fn0000_0001 EAX
+/// 00a00f11 = family 0x19, model 0x01, stepping 0x01. The mock serves Milan's
+/// KDS product path and ARK, so the report names a Milan part.
+pub const MOCK_CPUID_FAMILY: u8 = 0x19;
+pub const MOCK_CPUID_MODEL: u8 = 0x01;
+pub const MOCK_CPUID_STEPPING: u8 = 0x01;
+pub const MOCK_CPUID_EAX: &str = "00a00f11";
+
+/// The TCB every mock report carries (reported, current, committed and
+/// launch), and the one its VCEK certifies. It is Milan after AMD-SB-3020 and
+/// AMD-SB-3027 (docs/amd-sev-snp.md), the bulletins' minimum.
+pub const MOCK_TCB: TcbVersion = TcbVersion {
+    fmc: None,
+    bootloader: 4,
+    tee: 0,
+    snp: 27,
+    microcode: 222,
+};
+
+/// The minimum-TCB list a KMS or verifier judges the mock against
+/// (`core.attestation.sev_snp_tcb_requirements_file`): the mock's own TCB, so
+/// its reports are `UpToDate`.
+pub fn tcb_requirements_json() -> String {
+    format!(
+        "[{{\"cpuid\":\"{MOCK_CPUID_EAX}\",\"bootloader\":{},\"tee\":{},\"snp\":{},\"microcode\":{}}}]\n",
+        MOCK_TCB.bootloader, MOCK_TCB.tee, MOCK_TCB.snp, MOCK_TCB.microcode
+    )
+}
+
+/// A DER INTEGER, as AMD encodes SPLs (non-negative, so 128..=255 gain a
+/// leading zero).
+fn spl_der(value: u8) -> Vec<u8> {
+    if value < 0x80 {
+        vec![0x02, 0x01, value]
+    } else {
+        vec![0x02, 0x02, 0x00, value]
+    }
+}
 
 pub struct SevSnpGenerator {
     root: Certificate,
@@ -53,7 +93,7 @@ impl SevSnpGenerator {
         let vcek_key = crate::p384_key(&seed, "sev-vcek")?;
         let mut params = base_params("Mock AMD VCEK")?;
         params.key_usages.push(KeyUsagePurpose::DigitalSignature);
-        // hwID, then blSPL/teeSPL/snpSPL/ucodeSPL matching the report's zero reported_tcb.
+        // hwID, then blSPL/teeSPL/snpSPL/ucodeSPL matching the report's reported_tcb.
         let hw_id = [&[0x04, 0x40][..], &CHIP_ID].concat();
         params
             .custom_extensions
@@ -61,12 +101,20 @@ impl SevSnpGenerator {
                 &[1, 3, 6, 1, 4, 1, 3704, 1, 4],
                 hw_id,
             ));
-        params.custom_extensions.extend([1, 2, 3, 8].map(|spl| {
-            CustomExtension::from_oid_content(
-                &[1, 3, 6, 1, 4, 1, 3704, 1, 3, spl],
-                vec![0x02, 0x01, 0x00],
-            )
-        }));
+        params.custom_extensions.extend(
+            [
+                (1, MOCK_TCB.bootloader),
+                (2, MOCK_TCB.tee),
+                (3, MOCK_TCB.snp),
+                (8, MOCK_TCB.microcode),
+            ]
+            .map(|(spl, value)| {
+                CustomExtension::from_oid_content(
+                    &[1, 3, 6, 1, 4, 1, 3704, 1, 3, spl],
+                    spl_der(value),
+                )
+            }),
+        );
         let vcek = params.signed_by(&vcek_key, &ask, &ask_key)?;
         let now = OffsetDateTime::now_utc();
         let crl = CertificateRevocationListParams {
@@ -129,8 +177,20 @@ impl SevSnpGenerator {
         measurement: [u8; 48],
     ) -> Result<SevSnpEvidence> {
         let mut encoded = Vec::new();
-        AttestationReport::default().write_bytes(&mut encoded)?;
-        encoded[0..4].copy_from_slice(&2u32.to_le_bytes());
+        // Version 3 names the CPU (family, model, stepping): a KMS refuses a
+        // version 2 report, which does not say which minimum TCB applies.
+        let report = AttestationReport {
+            version: 3,
+            current_tcb: MOCK_TCB,
+            reported_tcb: MOCK_TCB,
+            committed_tcb: MOCK_TCB,
+            launch_tcb: MOCK_TCB,
+            cpuid_fam_id: Some(MOCK_CPUID_FAMILY),
+            cpuid_mod_id: Some(MOCK_CPUID_MODEL),
+            cpuid_step: Some(MOCK_CPUID_STEPPING),
+            ..Default::default()
+        };
+        report.write_bytes(&mut encoded)?;
         encoded[52..56].copy_from_slice(&1u32.to_le_bytes());
         encoded[0x50..0x90].copy_from_slice(&report_data);
         encoded[0x90..0xc0].copy_from_slice(&measurement);
@@ -227,6 +287,26 @@ mod tests {
         assert!(verifier
             .verify(&evidence.report, &evidence.cert_chain, &[0x24; 64])
             .is_err());
+
+        // The report names a Milan CPU and a TCB that meets the lab's minimum.
+        let report = AttestationReport::from_bytes(&evidence.report).unwrap();
+        assert_eq!(report.version, 3);
+        assert_eq!(
+            (report.cpuid_fam_id, report.cpuid_mod_id, report.cpuid_step),
+            (Some(0x19), Some(0x01), Some(0x01))
+        );
+        let verified = verifier
+            .verify(&evidence.report, &evidence.cert_chain, &report_data)
+            .unwrap();
+        let requirement = sev_snp_qvl::AmdSnpTcbRequirement {
+            cpuid: sev_snp_qvl::AmdSnpCpuid::from_eax(0x00a0_0f11),
+            min_tcb: MOCK_TCB.into(),
+        };
+        assert_eq!(verified.assess(&[requirement]).unwrap(), "UpToDate");
+        assert_eq!(MOCK_CPUID_EAX, "00a00f11");
+        let list: serde_json::Value = serde_json::from_str(&tcb_requirements_json()).unwrap();
+        assert_eq!(list[0]["cpuid"], MOCK_CPUID_EAX);
+        assert_eq!(list[0]["microcode"], 222);
 
         // A validly signed report must still match the VCEK's chip and TCB.
         for (offset, expected_err) in [(0x1a0, "hwID"), (0x180, "blSPL")] {

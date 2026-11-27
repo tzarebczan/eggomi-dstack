@@ -46,6 +46,8 @@ collateral_base_url = "$COLLATERAL_URL"
 EOF
 
   printf 'generated job-unique mock assets in %s\n' "$STATE_DIR/mock-roots"
+  printf 'the KMS needs %s as core.attestation.sev_snp_tcb_requirements_file\n' \
+    "$STATE_DIR/mock-roots/sev-snp-tcb-requirements.json"
   printf 'merge %s into the VMM configuration, then restart the VMM\n' \
     "$STATE_DIR/vmm-tee-simulator.toml"
 }
