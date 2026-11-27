@@ -7651,7 +7651,7 @@ dependencies = [
 
 [[package]]
 name = "snp-sim-kms"
-version = "0.6.0"
+version = "0.6.6"
 dependencies = [
  "anyhow",
  "axum",
@@ -7659,7 +7659,7 @@ dependencies = [
  "dstack-attest",
  "dstack-mr",
  "hex",
- "hkdf",
+ "hkdf 0.12.4",
  "k256",
  "mock-attestation",
  "rand 0.8.6",
